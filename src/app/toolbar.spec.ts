@@ -145,6 +145,21 @@ describe('DagToolbar', () => {
       expect(await element.text()).toBe('Click me');
     });
 
+    it('passes nodes and groups into custom toolbar toggle context', () => {
+      // Custom toolbar toggles receive the current nodes and groups through the
+      // template context, so templates can render data-dependent toggles.
+      fixture.componentInstance.customToggleTemplates =
+          [fixture.componentInstance.customToggleContext!];
+      fixture.detectChanges();
+
+      const nodesCount =
+          fixture.nativeElement.querySelector('#context-nodes-count');
+      const groupsCount =
+          fixture.nativeElement.querySelector('#context-groups-count');
+      expect(nodesCount.textContent.trim()).toBe(String(FAKE_DATA.length));
+      expect(groupsCount.textContent.trim()).toBe('0');
+    });
+
     it('A11y Help Center dialog is opened by pressing button', async () => {
       const button = await toolbarHarness.getA11yHelpCenterButton();
       await button.click();
@@ -167,11 +182,16 @@ describe('DagToolbar', () => {
     <div class="container">
       <ai-dag-toolbar #dagToolbar
         [nodes]="nodes" [expanded]="true"
+        [customToolbarToggleTemplates]="customToggleTemplates"
         [rightAlignedCustomToolbarToggleTemplates]="rightAlignedTemplates"
         [features]="features"
         [fillerCustomToolbarToggleTemplate]="fillerTemplate"
       ></ai-dag-toolbar>
     </div>
+    <ng-template #customToggleContext let-nodes="nodes" let-groups="groups">
+      <span id="context-nodes-count">{{ nodes.length }}</span>
+      <span id="context-groups-count">{{ groups.length }}</span>
+    </ng-template>
     <ng-template #rightAlignedTemplate>
       <button id="rightButton"> Click me</button>
     </ng-template>
@@ -206,6 +226,9 @@ class TestComponent {
   rectangleTemplate?: TemplateRef<{}>;
 
   rightAlignedTemplates: Array<TemplateRef<{}>> = [];
+  @ViewChild('customToggleContext', {static: false})
+  customToggleContext?: TemplateRef<{}>;
+  customToggleTemplates: Array<TemplateRef<{}>> = [];
 
   fillerTemplate: TemplateRef<{}>|null = null;
 
