@@ -189,11 +189,17 @@ export class DagToolbar {
     this.$nodes = nodes;
     this.calculateStepMetrics();
   }
+  get nodes() {
+    return this.$nodes;
+  }
 
   @Input('groups')
   set groups(groups: DagGroup[]) {
     this.$groups = groups;
     this.calculateStepMetrics();
+  }
+  get groups() {
+    return this.$groups;
   }
 
   @Input('customToolbarToggleTemplates')
