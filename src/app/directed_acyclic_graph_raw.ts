@@ -660,8 +660,13 @@ export class DagRaw implements DoCheck, OnInit, OnDestroy {
       g.setNode(node.id, setNodeSizeProps(node, this.dims, this.collapsed));
     }
 
+    const disableOptimalOrderHeuristic =
+        this.features.respectNodeOrder ?? false;
     dagre.layout(g, {
-      disableOptimalOrderHeuristic: this.features.respectNodeOrder ?? false
+      disableOptimalOrderHeuristic,
+      customOrder: (graph) => {
+        orderDagreV1(graph, disableOptimalOrderHeuristic);
+      },
     });
 
 
@@ -721,8 +726,13 @@ export class DagRaw implements DoCheck, OnInit, OnDestroy {
       g.setEdge(e.from, e.to, e);
     }
 
+    const disableOptimalOrderHeuristic =
+        this.features.respectNodeOrder ?? false;
     dagre.layout(g, {
-      disableOptimalOrderHeuristic: this.features.respectNodeOrder ?? false
+      disableOptimalOrderHeuristic,
+      customOrder: (graph) => {
+        orderDagreV1(graph, disableOptimalOrderHeuristic);
+      },
     });
 
     this.positionAllElementsOnGraph();
@@ -1525,6 +1535,243 @@ function willScrollY(node: Element, event: WheelEvent) {
   const updated = node.scrollTop;
   node.scrollTop = orig;
   return updated !== orig;
+}
+
+/**
+ * Preserves dagre 1.x node ordering when running on dagre 3.x.
+ *
+ * Dagre 3.x initializes its crossing-minimization sweep with right-bias and
+ * replaces equal-crossing solutions on later sweeps, reversing sibling order
+ * relative to dagre 1.x. Implementing dagre 1.x's non-compound ordering pass
+ * via `customOrder` keeps existing layouts deterministic across both versions.
+ */
+function orderDagreV1(
+    g: dagre.graphlib.Graph, disableOptimalOrderHeuristic: boolean): void {
+  const allNodes = g.nodes();
+  if (!allNodes.length) return;
+
+  let maxRank = 0;
+  for (const v of allNodes) {
+    const rank = getDagreNodeNum(g, v, 'rank');
+    if (rank > maxRank) maxRank = rank;
+  }
+
+  const layers = initDagreOrder(g, allNodes, maxRank);
+  assignDagreOrder(g, layers);
+  if (disableOptimalOrderHeuristic) return;
+
+  const nodesByRank: string[][] = Array.from({length: maxRank + 1}, () => []);
+  for (const v of allNodes) {
+    nodesByRank[getDagreNodeNum(g, v, 'rank')].push(v);
+  }
+
+  let bestCC = Number.POSITIVE_INFINITY;
+  let best = layers;
+  for (let i = 0, lastBest = 0; lastBest < 4; ++i, ++lastBest) {
+    const biasRight = i % 4 >= 2;
+    if (i % 2 === 1) {
+      for (let rank = 1; rank <= maxRank; ++rank) {
+        sweepDagreLayer(g, nodesByRank[rank], /* useInEdges= */ true, biasRight);
+      }
+    } else {
+      for (let rank = maxRank - 1; rank >= 0; --rank) {
+        sweepDagreLayer(
+            g, nodesByRank[rank], /* useInEdges= */ false, biasRight);
+      }
+    }
+
+    const layering = buildDagreLayerMatrix(g, allNodes, maxRank);
+    const cc = dagreCrossCount(g, layering);
+    if (cc < bestCC) {
+      lastBest = 0;
+      best = layering;
+      bestCC = cc;
+    }
+  }
+
+  assignDagreOrder(g, best);
+}
+
+function getDagreNodeNum(
+    g: dagre.graphlib.Graph, v: string, key: 'rank'|'order'): number {
+  const node = g.node(v) as unknown as Record<string, number|undefined>;
+  return node[key] ?? 0;
+}
+
+function setDagreNodeOrder(
+    g: dagre.graphlib.Graph, v: string, order: number): void {
+  const node = g.node(v) as unknown as Record<string, number|undefined>;
+  node['order'] = order;
+}
+
+function getDagreEdgeWeight(g: dagre.graphlib.Graph, e: dagre.Edge): number {
+  const edge = g.edge(e) as unknown as Record<string, number|undefined>;
+  return edge['weight'] ?? 1;
+}
+
+function initDagreOrder(
+    g: dagre.graphlib.Graph, allNodes: string[], maxRank: number): string[][] {
+  const visited = new Set<string>();
+  const layers: string[][] = Array.from({length: maxRank + 1}, () => []);
+
+  const dfs = (v: string): void => {
+    if (visited.has(v)) return;
+    visited.add(v);
+    layers[getDagreNodeNum(g, v, 'rank')].push(v);
+    const successors = g.successors(v) as unknown as string[] | undefined;
+    if (successors) {
+      for (const w of successors) {
+        dfs(w);
+      }
+    }
+  };
+
+  const orderedVs = [...allNodes].sort(
+      (a, b) => getDagreNodeNum(g, a, 'rank') - getDagreNodeNum(g, b, 'rank'));
+  for (const v of orderedVs) {
+    dfs(v);
+  }
+  return layers;
+}
+
+function assignDagreOrder(g: dagre.graphlib.Graph, layering: string[][]): void {
+  for (const layer of layering) {
+    for (let i = 0; i < layer.length; ++i) {
+      setDagreNodeOrder(g, layer[i], i);
+    }
+  }
+}
+
+function buildDagreLayerMatrix(
+    g: dagre.graphlib.Graph, allNodes: string[], maxRank: number): string[][] {
+  const layering: string[][] = Array.from({length: maxRank + 1}, () => []);
+  for (const v of allNodes) {
+    const rank = getDagreNodeNum(g, v, 'rank');
+    const order = getDagreNodeNum(g, v, 'order');
+    layering[rank][order] = v;
+  }
+  return layering;
+}
+
+interface SortableDagreEntry {
+  readonly v: string;
+  readonly i: number;
+  readonly barycenter: number;
+}
+
+interface UnsortableDagreEntry {
+  readonly v: string;
+  readonly i: number;
+}
+
+function sweepDagreLayer(
+    g: dagre.graphlib.Graph,
+    layerNodes: string[],
+    useInEdges: boolean,
+    biasRight: boolean,
+    ): void {
+  const sortable: SortableDagreEntry[] = [];
+  const unsortable: UnsortableDagreEntry[] = [];
+
+  for (let i = 0; i < layerNodes.length; ++i) {
+    const v = layerNodes[i];
+    const edges = (useInEdges ? g.inEdges(v) : g.outEdges(v)) ?? [];
+    if (!edges.length) {
+      unsortable.push({v, i});
+      continue;
+    }
+    let sum = 0;
+    let weight = 0;
+    for (const e of edges) {
+      const w = getDagreEdgeWeight(g, e);
+      const neighbor = useInEdges ? e.v : e.w;
+      sum += w * getDagreNodeNum(g, neighbor, 'order');
+      weight += w;
+    }
+    sortable.push({v, i, barycenter: sum / weight});
+  }
+
+  sortable.sort((a, b) => {
+    if (a.barycenter < b.barycenter) return -1;
+    if (a.barycenter > b.barycenter) return 1;
+    return !biasRight ? a.i - b.i : b.i - a.i;
+  });
+  unsortable.sort((a, b) => b.i - a.i);
+
+  const sorted: string[] = [];
+  const consumeUnsortable = (): void => {
+    while (unsortable.length &&
+           unsortable[unsortable.length - 1].i <= sorted.length) {
+      sorted.push(unsortable.pop()!.v);
+    }
+  };
+
+  consumeUnsortable();
+  for (const entry of sortable) {
+    sorted.push(entry.v);
+    consumeUnsortable();
+  }
+
+  for (let i = 0; i < sorted.length; ++i) {
+    setDagreNodeOrder(g, sorted[i], i);
+  }
+}
+
+function dagreCrossCount(
+    g: dagre.graphlib.Graph, layering: string[][]): number {
+  let cc = 0;
+  for (let i = 1; i < layering.length; ++i) {
+    cc += dagreTwoLayerCrossCount(g, layering[i - 1], layering[i]);
+  }
+  return cc;
+}
+
+function dagreTwoLayerCrossCount(
+    g: dagre.graphlib.Graph, northLayer: string[],
+    southLayer: string[]): number {
+  const southPos = new Map<string, number>();
+  for (let i = 0; i < southLayer.length; ++i) {
+    southPos.set(southLayer[i], i);
+  }
+
+  const southEntries: Array<{readonly pos: number; readonly weight: number}> =
+      [];
+  for (const v of northLayer) {
+    const edges = g.outEdges(v) ?? [];
+    const perNode: Array<{readonly pos: number; readonly weight: number}> = [];
+    for (const e of edges) {
+      const pos = southPos.get(e.w);
+      if (pos !== undefined) {
+        perNode.push({pos, weight: getDagreEdgeWeight(g, e)});
+      }
+    }
+    perNode.sort((a, b) => a.pos - b.pos);
+    for (const entry of perNode) {
+      southEntries.push(entry);
+    }
+  }
+
+  let firstIndex = 1;
+  while (firstIndex < southLayer.length) firstIndex <<= 1;
+  const treeSize = 2 * firstIndex - 1;
+  firstIndex -= 1;
+  const tree = new Array<number>(treeSize).fill(0);
+
+  let cc = 0;
+  for (const entry of southEntries) {
+    let index = entry.pos + firstIndex;
+    tree[index] += entry.weight;
+    let weightSum = 0;
+    while (index > 0) {
+      if (index % 2) {
+        weightSum += tree[index + 1];
+      }
+      index = (index - 1) >> 1;
+      tree[index] += entry.weight;
+    }
+    cc += entry.weight * weightSum;
+  }
+  return cc;
 }
 
 @NgModule({
