@@ -597,6 +597,40 @@ describe('Directed Acyclic Graph Raw', () => {
          const result = renderer.getCustomNodeTemplateFor(node);
          expect(result).toBeUndefined();
        });
+
+    it('preserves dagre 1.x left-to-right sibling order while minimizing crossings',
+       fakeAsync(async () => {
+         const root = new DagNode('root', 'execution');
+         const left = new DagNode('left', 'execution');
+         const right = new DagNode('right', 'execution');
+         renderer.nodes = [root, left, right];
+         renderer.edges = [
+           {from: 'root', to: 'left'},
+           {from: 'root', to: 'right'},
+         ];
+         renderer.groups = [];
+         renderer.updateGraphLayoutSync();
+         flush();
+
+         expect(left.x).toBeLessThan(right.x);
+
+         // Crossing edges (a -> d, b -> c) should still be untangled when
+         // respectNodeOrder is false.
+         const a = new DagNode('a', 'execution');
+         const b = new DagNode('b', 'execution');
+         const c = new DagNode('c', 'execution');
+         const d = new DagNode('d', 'execution');
+         renderer.nodes = [a, b, c, d];
+         renderer.edges = [
+           {from: 'a', to: 'd'},
+           {from: 'b', to: 'c'},
+         ];
+         renderer.updateGraphLayoutSync();
+         flush();
+
+         expect(a.x).toBeLessThan(b.x);
+         expect(d.x).toBeLessThan(c.x);
+       }));
   });
 });
 
