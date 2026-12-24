@@ -639,9 +639,11 @@ export class DirectedAcyclicGraph implements OnInit, OnDestroy {
    * The API is very similar to `domEl.scrollIntoView()`
    */
   async scrollNodeIntoView(ref: NodeRef, opts?: CameraMoveOpts) {
+    if (!this.resolveReference(ref)) return;
     const expandedGroups = this.expandUntil(ref.path);
     // Guess on how long to wait before centering camera...
     await this.sleep(260 * expandedGroups);
+    if (!this.resolveReference(ref)) return;
     const offset = this.getNodeOffset(ref);
     const x = offset.x * this.zoom;
     const y = offset.y * this.zoom;
