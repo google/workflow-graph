@@ -632,6 +632,283 @@ describe('Directed Acyclic Graph Raw', () => {
          expect(d.x).toBeLessThan(c.x);
        }));
   });
+
+  describe('with synchronous DOM removal (default DOM renderer)', () => {
+    let fixture: ComponentFixture<TestComponent>;
+
+    beforeEach(waitForAsync(async () => {
+      TestBed.resetTestingModule();
+      await TestBed
+          .configureTestingModule({
+            declarations: [TestComponent],
+            imports: [DagRawModule],
+          })
+          .compileComponents();
+      fixture = TestBed.createComponent(TestComponent);
+    }));
+
+    afterEach(() => {
+      fixture.destroy();
+    });
+
+    function createLinearGroupGraph(
+        stepIds: Array<{emptyId: string; groupId: string; name: string}>):
+        GraphSpec {
+      const nodes: DagNode[] = [new DagNode('start', 'artifact')];
+      const groups: DagGroup[] = [];
+      const edges: DagEdge[] = [];
+      let prevId = 'start';
+
+      for (const step of stepIds) {
+        nodes.push(new DagNode(step.emptyId, 'artifact'));
+        edges.push({from: prevId, to: step.emptyId});
+
+        const group = new DagGroup(
+            step.groupId,
+            [new DagNode(`${step.groupId}-inner`, 'execution')],
+            [],
+            [],
+            'NO_STATE_RUNTIME',
+            {
+              displayName: step.name,
+              hasControlNode: true,
+            },
+        );
+        groups.push(group);
+        edges.push({from: step.emptyId, to: step.groupId});
+        prevId = step.groupId;
+      }
+
+      nodes.push(new DagNode('empty-exit', 'artifact'));
+      nodes.push(new DagNode('exit', 'artifact'));
+      edges.push({from: prevId, to: 'empty-exit'});
+      edges.push({from: 'empty-exit', to: 'exit'});
+      return {nodes, edges, groups};
+    }
+
+    function createLinearNodeGraph(nodeIds: readonly string[]): GraphSpec {
+      return {
+        nodes: nodeIds.map((id) => new DagNode(id, 'execution')),
+        edges: nodeIds.slice(0, -1).map((id, index) => ({
+          from: id,
+          to: nodeIds[index + 1],
+        })),
+        groups: [],
+      };
+    }
+
+    function createRefBadgeGraph(): {artifact: DagNode; exec: DagNode} {
+      const artifact = new DagNode('art-1', 'artifact');
+      const exec = new DagNode('exec-1', 'execution', 'SUCCEEDED', {
+        artifactRefs: [{id: 'art-1', path: []}],
+      });
+      fixture.componentInstance.graph = {
+        nodes: [exec, artifact],
+        edges: [{from: 'exec-1', to: 'art-1'}],
+        groups: [],
+      };
+      fixture.detectChanges();
+      fixture.componentInstance.dagRaw.resolveReference = (ref) =>
+          ref.id === 'art-1' ? artifact : undefined;
+      fixture.componentInstance.dagRaw.detectChanges();
+      return {artifact, exec};
+    }
+
+    it('renders all groups when removing a focused expanded group control node',
+       fakeAsync(() => {
+         fixture.componentInstance.graph = createLinearGroupGraph([
+           {emptyId: 'empty-1', groupId: 'step-1', name: 'Email 1'},
+           {emptyId: 'empty-2', groupId: 'step-2', name: 'Push 1'},
+         ]);
+         fixture.detectChanges();
+         fixture.componentInstance.dagRaw.toggleExpand('step-1', true);
+         fixture.detectChanges();
+         const root: HTMLElement = fixture.nativeElement;
+         const controlNode = root.querySelector<HTMLElement>(
+             '#a11y-id-for-group-step-1 ai-dag-node.control-node',
+         );
+         expect(controlNode).not.toBeNull();
+         controlNode!.focus();
+         expect(document.activeElement).toBe(controlNode);
+
+         fixture.componentInstance.graph = createLinearGroupGraph([
+           {emptyId: 'empty-2', groupId: 'step-2', name: 'Push 1'},
+           {emptyId: 'empty-3', groupId: 'step-3', name: 'Email 1'},
+         ]);
+         expect(() => fixture.detectChanges()).not.toThrow();
+         expect(() => fixture.detectChanges()).not.toThrow();
+         flush();
+
+         const renderedGroupIds =
+             Array.from(root.querySelectorAll<HTMLElement>('div.group'))
+                 .map((el) => el.id);
+         const renderedGroupTitles =
+             Array
+                 .from(root.querySelectorAll<HTMLElement>(
+                     'div.group ai-dag-node.control-node .node-title',
+                     ))
+                 .map((el) => el.textContent?.trim());
+         expect(renderedGroupIds).toEqual([
+           'a11y-id-for-group-step-2',
+           'a11y-id-for-group-step-3',
+         ]);
+         expect(renderedGroupTitles).toEqual(['Push 1', 'Email 1']);
+         expect(fixture.componentInstance.dagRaw.hoveredNode).toBeUndefined();
+       }));
+
+    it('renders all nodes when removing a focused regular node',
+       fakeAsync(() => {
+         fixture.componentInstance.graph =
+             createLinearNodeGraph(['n0', 'n1', 'n2', 'n3']);
+         fixture.detectChanges();
+         const root: HTMLElement = fixture.nativeElement;
+         const focusedNode =
+             root.querySelectorAll<HTMLElement>('ai-dag-node')[1];
+         focusedNode.focus();
+         expect(document.activeElement).toBe(focusedNode);
+
+         fixture.componentInstance.graph =
+             createLinearNodeGraph(['n0', 'n2', 'n4', 'n3']);
+         expect(() => fixture.detectChanges()).not.toThrow();
+         expect(() => fixture.detectChanges()).not.toThrow();
+         flush();
+
+         const renderedTitles =
+             Array
+                 .from(root.querySelectorAll<HTMLElement>(
+                     'ai-dag-node .node-title',
+                     ))
+                 .map((el) => el.textContent?.trim());
+         expect(renderedTitles).toEqual(['n0', 'n2', 'n4', 'n3']);
+         expect(fixture.componentInstance.dagRaw.hoveredNode).toBeUndefined();
+       }));
+
+    it('renders all nodes in updated order when reordering a focused node',
+       fakeAsync(() => {
+         fixture.componentInstance.graph =
+             createLinearNodeGraph(['n0', 'n1', 'n2', 'n3']);
+         fixture.detectChanges();
+         const root: HTMLElement = fixture.nativeElement;
+         const focusedNode =
+             root.querySelectorAll<HTMLElement>('ai-dag-node')[2];
+         focusedNode.focus();
+         expect(document.activeElement).toBe(focusedNode);
+
+         fixture.componentInstance.graph =
+             createLinearNodeGraph(['n0', 'n2', 'n1', 'n3']);
+         expect(() => fixture.detectChanges()).not.toThrow();
+         expect(() => fixture.detectChanges()).not.toThrow();
+         flush();
+
+         const renderedTitles =
+             Array
+                 .from(root.querySelectorAll<HTMLElement>(
+                     'ai-dag-node .node-title',
+                     ))
+                 .map((el) => el.textContent?.trim());
+         expect(renderedTitles).toEqual(['n0', 'n2', 'n1', 'n3']);
+       }));
+
+    it('renders all nodes when removing a node with a focused ref badge',
+       fakeAsync(() => {
+         const artifact = new DagNode('art-1', 'artifact');
+         const exec1 = new DagNode('exec-1', 'execution', 'SUCCEEDED', {
+           artifactRefs: [{id: 'art-1', path: []}],
+         });
+         const exec2 = new DagNode('exec-2', 'execution', 'SUCCEEDED');
+         const exec3 = new DagNode('exec-3', 'execution', 'SUCCEEDED');
+         fixture.componentInstance.graph = {
+           nodes: [exec1, exec2, artifact],
+           edges: [
+             {from: 'exec-1', to: 'exec-2'},
+             {from: 'exec-2', to: 'art-1'},
+           ],
+           groups: [],
+         };
+         fixture.detectChanges();
+         fixture.componentInstance.dagRaw.resolveReference = (ref) =>
+             ref.id === 'art-1' ? artifact : undefined;
+         fixture.componentInstance.dagRaw.detectChanges();
+         const root: HTMLElement = fixture.nativeElement;
+         const badgeEl = root.querySelector<HTMLElement>(
+             'ai-dag-node-ref-badge',
+         );
+         expect(badgeEl).not.toBeNull();
+         badgeEl!.focus();
+         expect(document.activeElement).toBe(badgeEl);
+
+         fixture.componentInstance.graph = {
+           nodes: [exec2, exec3, artifact],
+           edges: [
+             {from: 'exec-2', to: 'exec-3'},
+             {from: 'exec-3', to: 'art-1'},
+           ],
+           groups: [],
+         };
+         expect(() => fixture.detectChanges()).not.toThrow();
+         expect(() => fixture.detectChanges()).not.toThrow();
+         flush();
+
+         const renderedTitles =
+             Array
+                 .from(root.querySelectorAll<HTMLElement>(
+                     'ai-dag-node .node-title',
+                     ))
+                 .map((el) => el.textContent?.trim());
+         expect(renderedTitles).toEqual(['exec-2', 'exec-3', 'art-1']);
+         expect(fixture.componentInstance.dagRaw.hoveredNode).toBeUndefined();
+       }));
+
+    it('expands ref badge when its parent node is hovered', fakeAsync(() => {
+         createRefBadgeGraph();
+         const root: HTMLElement = fixture.nativeElement;
+         const execNodeEl = root.querySelector<HTMLElement>('ai-dag-node')!;
+         const badgeEl =
+             root.querySelector<HTMLElement>('ai-dag-node-ref-badge')!;
+         expect(badgeEl.classList.contains('collapsed')).toBeTrue();
+
+         execNodeEl.dispatchEvent(new MouseEvent('mouseenter'));
+         fixture.detectChanges();
+         flush();
+
+         expect(badgeEl.classList.contains('collapsed')).toBeFalse();
+       }));
+
+    it('collapses ref badge when hover leaves its parent node',
+       fakeAsync(() => {
+         createRefBadgeGraph();
+         const root: HTMLElement = fixture.nativeElement;
+         const execNodeEl = root.querySelector<HTMLElement>('ai-dag-node')!;
+         const badgeEl =
+             root.querySelector<HTMLElement>('ai-dag-node-ref-badge')!;
+         execNodeEl.dispatchEvent(new MouseEvent('mouseenter'));
+         fixture.detectChanges();
+         expect(badgeEl.classList.contains('collapsed')).toBeFalse();
+
+         execNodeEl.dispatchEvent(new MouseEvent('mouseleave'));
+         fixture.detectChanges();
+         flush();
+
+         expect(badgeEl.classList.contains('collapsed')).toBeTrue();
+       }));
+
+    it('expands ref badge when focused and collapses it on blur',
+       fakeAsync(() => {
+         createRefBadgeGraph();
+         const root: HTMLElement = fixture.nativeElement;
+         const badgeEl =
+             root.querySelector<HTMLElement>('ai-dag-node-ref-badge')!;
+         badgeEl.focus();
+         fixture.detectChanges();
+         expect(badgeEl.classList.contains('collapsed')).toBeFalse();
+
+         badgeEl.blur();
+         fixture.detectChanges();
+         flush();
+
+         expect(badgeEl.classList.contains('collapsed')).toBeTrue();
+       }));
+  });
 });
 
 @Component({

@@ -938,7 +938,11 @@ export class DagRaw implements DoCheck, OnInit, OnDestroy {
     this.hoveredNode = finalValue ?
         node :
         (this.hoveredNode === node ? undefined : this.hoveredNode);
-    this.cdr.detectChanges();
+    // Avoid synchronous detectChanges() here: removing or moving a focused node
+    // or ref badge dispatches `blur` synchronously during `NgForOf` DOM
+    // updates, and re-entering change detection resets `DefaultIterableDiffer`
+    // in place mid-reconciliation.
+    this.cdr.markForCheck();
   }
 
   /**
