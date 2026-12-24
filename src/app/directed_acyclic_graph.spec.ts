@@ -104,6 +104,65 @@ describe('Directed Acyclic Graph Renderer', () => {
          flush();
        }));
 
+    it('Does not throw when followNode references a missing node.',
+       fakeAsync(() => {
+         fixture = TestBed.createComponent(TestComponent);
+         fixture.detectChanges();
+         const dagRender = fixture.componentInstance.dagRender;
+         const getNodeOffsetSpy = spyOn(dagRender, 'getNodeOffset');
+         const centerCameraSpy = spyOn(dagRender, 'centerCameraOn');
+
+         fixture.componentRef.setInput(
+             'followNode', {id: 'MissingNode', path: []});
+         fixture.detectChanges();
+
+         let error: unknown;
+         dagRender.scrollNodeIntoView({id: 'MissingNode', path: []})
+             .catch((e: unknown) => {
+               error = e;
+             });
+         tick(1000);
+
+         expect(error).toBeUndefined();
+         expect(getNodeOffsetSpy).not.toHaveBeenCalled();
+         expect(centerCameraSpy).not.toHaveBeenCalled();
+
+         fixture.destroy();
+         flush();
+       }));
+
+    it('Does not throw when followed node is removed while scrollNodeIntoView is pending.',
+       fakeAsync(() => {
+         fixture = TestBed.createComponent(TestComponent);
+         fixture.detectChanges();
+         const dagRender = fixture.componentInstance.dagRender;
+         const getNodeOffsetSpy = spyOn(dagRender, 'getNodeOffset');
+         const centerCameraSpy = spyOn(dagRender, 'centerCameraOn');
+
+         let error: unknown;
+         dagRender.scrollNodeIntoView(
+             {id: 'Fake Exec 1', path: ['sub1', 'subn1']})
+             .catch((e: unknown) => {
+               error = e;
+             });
+
+         // Remove the followed node before the post-expansion sleep completes.
+         fixture.componentRef.setInput('graph', {
+           nodes: [],
+           edges: [],
+           groups: [],
+         });
+         fixture.detectChanges();
+         tick(1000);
+
+         expect(error).toBeUndefined();
+         expect(getNodeOffsetSpy).not.toHaveBeenCalled();
+         expect(centerCameraSpy).not.toHaveBeenCalled();
+
+         fixture.destroy();
+         flush();
+       }));
+
     it('throttles CdkDragMove events', fakeAsync(() => {
          spyOn(fixture.componentInstance.dagRender, 'graphPan');
          // Simulating drag events is super complex and outside the scope of
